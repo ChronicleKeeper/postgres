@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/ChronicleKeeper/postgres/compare/v1.3.0...v1.4.0) (2026-12-20)
+
+
+### Features
+
+* **postgres:** upgrade to PostgreSQL 17.12, pgvector 1.0 and pg_textsearch 1.6.1 ([097f88a](https://github.com/ChronicleKeeper/postgres/commit/097f88adf6f7be09e7302c222ab0313ac5e00158))
+
 ## [1.3.0](https://github.com/ChronicleKeeper/postgres/compare/v1.2.0...v1.3.0) (2026-10-07)
 
 
