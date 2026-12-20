@@ -6,15 +6,15 @@ For the image contract and first-start behavior, start at the [repository introd
 
 A new container supplies extension binaries and SQL update files, but an existing volume keeps its extension catalog versions. Initialization scripts run only for an empty data directory. The consumer must migrate each database explicitly after replacing and restarting PostgreSQL.
 
-The current targets are PostgreSQL `17.11`, `pg_textsearch` `1.5.1`, `pgvector` `0.8.7`, `pg_trgm` `1.6`, `fuzzystrmatch` `1.2`, and `unaccent` `1.1`. The PostgreSQL patch version stays unchanged; the pinned Debian trixie base is refreshed. PostgreSQL 18 needs a separate [`pg_upgrade` or dump/restore procedure](https://www.postgresql.org/docs/18/pgupgrade.html) and the [official image's changed storage layout](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata). Extension support for PostgreSQL 19 beta does not make it a production target.
+The current targets are PostgreSQL `17.12`, `pg_textsearch` `1.6.1`, `pgvector` `1.0.0`, `pg_trgm` `1.6`, `fuzzystrmatch` `1.2`, and `unaccent` `1.1`. A PostgreSQL major upgrade needs a separate storage migration.
 
 ## What does this extension update improve?
 
-`pg_textsearch` [1.4.0](https://github.com/timescale/pg_textsearch/releases/tag/v1.4.0) improves filtered top-k planning. Its [SQL upgrade](https://github.com/timescale/pg_textsearch/blob/v1.5.1/sql/pg_textsearch--1.3.1--1.4.0.sql) also marks standalone scoring functions `STABLE` so corpus changes and invoking-user privilege checks are evaluated correctly. [1.5.0](https://github.com/timescale/pg_textsearch/releases/tag/v1.5.0) reduces maintenance blocking and parallel-build memory, and fixes deep-scan scoring and truncation. [1.5.1](https://github.com/timescale/pg_textsearch/releases/tag/v1.5.1) fixes concurrent spill/merge corruption and maintenance in databases without the extension.
+[pg_textsearch 1.6.0](https://github.com/timescale/pg_textsearch/releases/tag/v1.6.0) improves filtered ranking and corrects scoring for repeated terms. [1.6.1](https://github.com/timescale/pg_textsearch/releases/tag/v1.6.1) fixes ordered score reuse, correlated filters and concurrent maintenance. Its planner needs the new score reader installed by the catalog migration.
 
-The [pgvector 0.8.7 changelog](https://github.com/pgvector/pgvector/blob/v0.8.7/CHANGELOG.md) fixes an IVFFlat-build buffer overflow and empty-input `avg` errors. These are upstream correctness and performance changes, not a measured Atlavium speedup. The consumer still needs its judged search and exact-versus-ANN checks.
+[pgvector 1.0.0](https://github.com/pgvector/pgvector/blob/v1.0.0/CHANGELOG.md) enables iterative HNSW scans by default and improves half-precision distance calculations. Keep explicit strict ordering and scan bounds for filtered retrieval. Compare judged queries and exact versus approximate neighbors before changing ranking or claiming a speedup.
 
-The new Boolean `@@ tsquery` query path is available upstream, but Atlavium's query semantics are unchanged. Beta managed background compaction through `pg_durable` is not installed or enabled; adopting either capability requires its own semantic or operational validation.
+Atlavium keeps its existing query semantics. Managed background compaction through `pg_durable` remains disabled.
 
 ## Prepare the release before downtime
 
@@ -41,7 +41,7 @@ This extension update uses a maintenance window. The platform must keep every ap
 5. Require successful exits from both commands and verify every database against the inventory below. One unavailable or failed Realm blocks traffic; successful migrations in other Realms remain applied, so repair the cause and retry with writers still stopped.
 6. Start web, ordinary and slow Messenger consumers, and Scheduler on the same new application digest. Verify process identity, health, authenticated search, vector reads, and one write/job path, then reopen traffic.
 
-The App and Realm `Version20261007100000` migrations share checksum-protected `migrations/Shared/Version20261007100000.sql`. The App migration upgrades only extensions already installed; the Realm migration requires both extensions from the supported baseline. Older catalogs advance explicitly to `1.5.1` and `0.8.7`; current or newer catalogs are never downgraded. Missing target files, missing update paths, or an absent/older loaded BM25 library fail with an actionable hint. The immutable Realm baseline stays unchanged. No fixture reload or migration-history compaction belongs in this rollout.
+The App and Realm `Version20261220100000` migrations share checksum-protected `migrations/Shared/Version20261220100000.sql`. The App migration upgrades only extensions already installed; the Realm migration requires both extensions from the supported baseline. Older catalogs advance explicitly to `1.6.1` and `1.0.0`; current or newer catalogs are never downgraded. Missing target files, missing update paths, or an absent/older loaded BM25 library fail with an actionable hint. The immutable Realm baseline stays unchanged. No fixture reload or migration-history compaction belongs in this rollout.
 
 Why replace and restart the binary first? The SQL update files must exist, and PostgreSQL must load the new BM25 library before catalog migration. An image file on disk alone does not replace a library already loaded by the running server.
 
@@ -58,6 +58,7 @@ FROM pg_extension
 WHERE extname IN ('fuzzystrmatch', 'pg_textsearch', 'pg_trgm', 'unaccent', 'vector')
 ORDER BY extname;
 
+SELECT to_regprocedure('bm25_get_current_score(internal)') AS ordered_score_reader;
 SELECT oid::regprocedure, provolatile
 FROM pg_proc
 WHERE proname IN ('bm25_text_bm25query_score', 'bm25_textarray_bm25query_score');
@@ -70,9 +71,17 @@ WHERE am.amname IN ('bm25', 'hnsw', 'ivfflat')
 ORDER BY c.relname;
 ```
 
-Every Realm requires the target extension set and its expected search indexes; the App database may omit `pg_textsearch` and `vector`. Standalone BM25 scoring functions must have `provolatile='s'`. Compare the index inventory with the consuming application's canonical inventory and query existing BM25/HNSW indexes before reopening traffic.
+Every Realm requires the target extension set and its expected search indexes; the App database may omit `pg_textsearch` and `vector`. In databases with BM25, verify that the ordered score reader resolves. Standalone BM25 scoring functions must have `provolatile='s'`. Compare the index inventory with the consuming application's canonical inventory and query existing BM25/HNSW indexes before reopening traffic.
 
-The examined `1.3.1` → `1.5.1` and `0.8.6` → `0.8.7` SQL update paths do not require a rebuild. The migration retains existing indexes, and the image upgrade suite checks their object and file identities. This is scoped to the reviewed versions; do not infer the same rule for a later extension upgrade or use it to dismiss an existing corruption incident.
+The SQL upgrade from `1.5.1` and `0.8.7` preserves BM25 and HNSW indexes. Review their contents separately.
+
+### Which indexes need repair?
+
+Rehearse on an isolated restore before downtime. Record index build history and check the [PostgreSQL 17.12 repair notes](https://www.postgresql.org/docs/17/release-17-12.html). Rebuild affected B-tree indexes on `bpchar` and GiST indexes using `gist_trgm_ops`, and investigate suspect GIN or TOAST indexes. The trigram GIN indexes used by search are distinct from GiST. For incremental backups, take a new full backup after upgrading before starting another chain. Do not rely on earlier incremental backups for rollback.
+
+The [BM25 upgrade guide](https://github.com/timescale/pg_textsearch/blob/v1.6.1/UPGRADING.md) requires rebuilding indexes affected by parallel builds over HOT chains or interrupted VACUUM. Pre-1.5 builds can omit empty or stopword-only rows from negative Boolean matches. Catalog versions, valid flags and unchanged file identities cannot establish completeness. For unknown histories, budget time and space for rebuilding the suspect indexes. Include all replicas in the binary upgrade.
+
+After migration and before reopening traffic, run `REINDEX INDEX schema_name.index_name` for each affected index using its actual qualified name. This blocks writes. Verify plans and compare ordered results with exhaustive reference results, including filtered queries and negative Boolean cases with empty or stopword-only documents. Recheck the fleet after repairs.
 
 ## How do you recover a failed upgrade?
 

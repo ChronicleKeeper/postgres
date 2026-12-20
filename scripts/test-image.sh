@@ -19,6 +19,8 @@ fi
 
 docker run --detach \
     --name "$container_name" \
+    --network none \
+    --shm-size=512m \
     --env POSTGRES_DB="$database_name" \
     --env POSTGRES_HOST_AUTH_METHOD=trust \
     --env POSTGRES_USER=postgres \
@@ -32,8 +34,8 @@ DO $test$
 DECLARE
     actual_version text;
 BEGIN
-    IF current_setting('server_version') !~ '^17\.11' THEN
-        RAISE EXCEPTION 'expected PostgreSQL 17.11, got %', current_setting('server_version');
+    IF current_setting('server_version_num')::integer <> 170012 THEN
+        RAISE EXCEPTION 'expected PostgreSQL 17.12, got %', current_setting('server_version');
     END IF;
 
     IF current_setting('shared_preload_libraries') <> 'pg_textsearch' THEN
@@ -41,13 +43,17 @@ BEGIN
     END IF;
 
     SELECT extversion INTO actual_version FROM pg_extension WHERE extname = 'vector';
-    IF actual_version IS DISTINCT FROM '0.8.7' THEN
-        RAISE EXCEPTION 'expected vector 0.8.7, got %', actual_version;
+    IF actual_version IS DISTINCT FROM '1.0.0' THEN
+        RAISE EXCEPTION 'expected vector 1.0.0, got %', actual_version;
     END IF;
 
     SELECT extversion INTO actual_version FROM pg_extension WHERE extname = 'pg_textsearch';
-    IF actual_version IS DISTINCT FROM '1.5.1' THEN
-        RAISE EXCEPTION 'expected pg_textsearch 1.5.1, got %', actual_version;
+    IF actual_version IS DISTINCT FROM '1.6.1' THEN
+        RAISE EXCEPTION 'expected pg_textsearch 1.6.1, got %', actual_version;
+    END IF;
+
+    IF current_setting('pg_textsearch.library_version', true) IS DISTINCT FROM '1.6.1' THEN
+        RAISE EXCEPTION 'expected loaded pg_textsearch library 1.6.1';
     END IF;
 
     SELECT extversion INTO actual_version FROM pg_extension WHERE extname = 'pg_trgm';
@@ -87,34 +93,11 @@ BEGIN
 END
 $test$;
 
-CREATE TABLE image_smoke_documents (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    content text NOT NULL
-);
-INSERT INTO image_smoke_documents (content) VALUES
-    ('A dragon guards the old chronicle.'),
-    ('The market opens at dawn.'),
-    ('A quiet library holds forgotten maps.');
-CREATE INDEX image_smoke_documents_bm25
-    ON image_smoke_documents USING bm25 (content)
-    WITH (text_config = 'english');
-
-DO $test$
-DECLARE
-    first_result text;
-BEGIN
-    SELECT content
-    INTO first_result
-    FROM image_smoke_documents
-    ORDER BY content <@> to_bm25query('dragon', 'image_smoke_documents_bm25')
-    LIMIT 1;
-
-    IF first_result <> 'A dragon guards the old chronicle.' THEN
-        RAISE EXCEPTION 'BM25 returned an unexpected first result: %', first_result;
-    END IF;
-END
-$test$;
 SQL
+
+query_postgres "$container_name" "$database_name" < "$(dirname "${BASH_SOURCE[0]}")/search-smoke.sql"
+query_postgres "$container_name" "$database_name" < "$(dirname "${BASH_SOURCE[0]}")/negative-boolean-smoke.sql"
+assert_search_smoke "$container_name" "$database_name"
 
 docker exec "$container_name" pg_isready --host=127.0.0.1 --username postgres --dbname "$database_name"
 

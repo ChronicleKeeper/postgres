@@ -16,14 +16,14 @@ For release `1.2.3` at commit `012345...`, GHCR receives:
 
 | Tag | Mutability | Intended use |
 | --- | --- | --- |
-| `1.2.3` | Immutable by convention | Production pin |
+| `1.2.3` | Immutable by convention | Release discovery and digest resolution |
 | `1.2` | Moves within the minor line | Automatic patch updates |
 | `1` | Moves within the major line | Automatic compatible updates |
 | `latest` | Moves on every stable release | Development and discovery |
 | full Git SHA | Immutable by convention | Existing consumer compatibility and audit |
 | `sha-0123456789ab` | Immutable by convention | Readable audit reference |
 
-Every release is a Linux AMD64 image and includes BuildKit provenance plus an SBOM attestation.
+Every release is a Linux AMD64 image and includes BuildKit provenance plus an SBOM attestation. Resolve the published manifest digest with `docker buildx imagetools inspect ghcr.io/chroniclekeeper/chroniclekeeper-postgres:<version>`. Pull that digest, then run `SKIP_BUILD=true make test IMAGE=ghcr.io/chroniclekeeper/chroniclekeeper-postgres@sha256:<digest>` with the actual digest before promoting it. Pin the verified reference in the consuming service and deployment configuration.
 
 ## How is the image build cached?
 

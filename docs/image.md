@@ -6,14 +6,16 @@ For what this image is and why it has its own lifecycle, start at the [repositor
 
 | Component | Version | Purpose |
 | --- | --- | --- |
-| PostgreSQL | 17.11 | Database server and PostgreSQL-contrib extensions |
-| pgvector | 0.8.7 | Vector columns, indexes, and distance operators |
-| pg_textsearch | 1.5.1 | BM25 relevance-ranked full-text search |
+| PostgreSQL | 17.12 | Database server and PostgreSQL-contrib extensions |
+| pgvector | 1.0.0 | Vector columns, indexes, and distance operators |
+| pg_textsearch | 1.6.1 | BM25 relevance-ranked full-text search |
 | pg_trgm | 1.6 | Indexed substring and word-similarity retrieval |
 | fuzzystrmatch | 1.2 | Bounded Levenshtein distance for complete-title proximity |
 | unaccent | 1.1 | Accent-insensitive English/German full-text configurations |
 
-All versions are pinned in the [`Dockerfile`](../Dockerfile). The PostgreSQL 17.11 Debian trixie base is pinned to multi-platform manifest digest `sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3`; refreshing this base does not change the PostgreSQL version or major line. The three contrib extension versions travel with that base and are asserted by the smoke test. The source archives for pgvector and pg_textsearch are checked against committed SHA-256 values before compilation. pgvector's host-specific CPU optimizations are disabled so an AMD64 build can run on a different AMD64 machine. The final stage starts again from the clean PostgreSQL image, so compilers and source trees do not enter the runtime image.
+The [Dockerfile](../Dockerfile) pins PostgreSQL 17.12 on Debian trixie by manifest digest and installs matching server headers. The three contrib extensions travel with that base. Both native extensions are built from SHA-256-verified sources. pgvector 1.0 uses portable build flags by default.
+
+The official entrypoint still uses gosu 1.20 to drop privileges. A separate pinned Go 1.27.5 build recompiles the verified upstream archive with its locked dependencies to refresh the embedded standard library. The build checks the user switch. Only the resulting helper and extension artifacts enter the PostgreSQL runtime stage.
 
 ## What happens on first start?
 
@@ -32,19 +34,19 @@ Have in mind that `/docker-entrypoint-initdb.d` only runs when `PGDATA` is empty
 
 ## How should a service consume it?
 
-Production deployments should pin the complete image version, for example:
+Set `POSTGRES_IMAGE` to the verified GHCR image reference including its published SHA-256 digest. Require that variable in production Compose files.
 
 ```yaml
 services:
   postgres:
-    image: ghcr.io/chroniclekeeper/chroniclekeeper-postgres:1.2.3
+    image: ${POSTGRES_IMAGE:?set the verified PostgreSQL image digest}
     environment:
       POSTGRES_DB: chroniclekeeper
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       POSTGRES_USER: postgres
 ```
 
-`latest`, major, and minor tags are convenient tracking channels, but they move. An exact semantic version is recommended for production. A full commit SHA tag is also published for audit and rollback workflows.
+`latest`, major, and minor tags are convenient tracking channels, but they move. Use the exact semantic version and full commit SHA tags to identify a release. Record its resolved digest for deployment and recovery.
 
 The image inherits normal configuration, secrets, storage, locale, and authentication behavior from the official PostgreSQL image. PostgreSQL 17 storage remains mounted at `/var/lib/postgresql/data`. A future PostgreSQL 18 adoption needs an explicit cluster migration and the official image's changed `PGDATA`/volume layout; see the [upstream storage contract](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata). The image does not bundle schema migrations, backup scheduling, connection pooling, or application-specific configuration.
 

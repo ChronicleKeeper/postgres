@@ -1,5 +1,26 @@
 #!/usr/bin/env bash
 
+query_postgres() {
+    local query_container="$1"
+    local query_database="$2"
+    shift 2
+
+    docker exec --interactive "$query_container" \
+        psql --set=ON_ERROR_STOP=1 --username=postgres --dbname="$query_database" "$@"
+}
+
+assert_search_smoke() {
+    query_postgres "$1" "$2" <<'SQL'
+SELECT assert_search_smoke_indexes();
+SELECT assert_search_smoke_results();
+SELECT assert_search_smoke_boolean();
+SET search_smoke.tenant_id = '1';
+SET ROLE search_smoke_reader;
+SELECT assert_search_smoke_results(true);
+RESET ROLE;
+SQL
+}
+
 wait_for_postgres() {
     local ready_container="$1"
     local ready_database="$2"

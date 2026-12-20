@@ -1,13 +1,27 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # check=error=true
 
-ARG POSTGRES_IMAGE=postgres:17.11@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
-ARG POSTGRES_VERSION=17.11
+ARG POSTGRES_IMAGE=postgres:17.12@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+ARG POSTGRES_VERSION=17.12
 ARG POSTGRES_MAJOR=17
-ARG PGVECTOR_VERSION=0.8.7
-ARG PGVECTOR_SHA256=cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
-ARG PG_TEXTSEARCH_VERSION=1.5.1
-ARG PG_TEXTSEARCH_SHA256=2e7fb76ed96176afc6d16cc5d095ced2cb233ff27fbeaa8c7bfffc82e02f7498
+ARG PGVECTOR_VERSION=1.0.0
+ARG PGVECTOR_SHA256=4c51677b5620bce4544f06b34e354805ce05662be58927ae6119ce54c4d15952
+ARG PG_TEXTSEARCH_VERSION=1.6.1
+ARG PG_TEXTSEARCH_SHA256=ab8d12cf67ae5b838deed415b2e3a1fd2fae8e627d2ef4dcdf43d6be3f5445b3
+
+# Rebuild the entrypoint helper with a patched Go standard library.
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS gosu
+
+ARG GOSU_VERSION=1.20
+ARG GOSU_SHA256=207a2045e890d3ca3326027c5f585733085960b401a49dbc00e3bb628c054cf8
+WORKDIR /usr/src/gosu
+SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
+RUN curl --fail --location --show-error --silent \
+        "https://github.com/tianon/gosu/archive/refs/tags/${GOSU_VERSION}.tar.gz" --output gosu.tar.gz \
+    && echo "${GOSU_SHA256}  gosu.tar.gz" | sha256sum --check --strict \
+    && tar --extract --gzip --file gosu.tar.gz --strip-components=1 \
+    && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /gosu . \
+    && /gosu nobody id -u | grep -Fx 65534
 
 FROM ${POSTGRES_IMAGE} AS extensions
 
@@ -28,18 +42,17 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         build-essential \
         ca-certificates \
         curl \
-        "postgresql-server-dev-${POSTGRES_MAJOR}"
+        "postgresql-server-dev-${POSTGRES_MAJOR}=${PG_VERSION}"
 
 WORKDIR /usr/src
 
-# Disable pgvector's -march=native default so the image remains CPU-portable.
 RUN curl --fail --location --show-error --silent \
         "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz" \
         --output pgvector.tar.gz \
     && echo "${PGVECTOR_SHA256}  pgvector.tar.gz" | sha256sum --check --strict \
     && tar --extract --gzip --file pgvector.tar.gz \
-    && make --directory="pgvector-${PGVECTOR_VERSION}" --jobs="$(nproc)" OPTFLAGS="" \
-    && make --directory="pgvector-${PGVECTOR_VERSION}" DESTDIR=/opt/extensions OPTFLAGS="" install \
+    && make --directory="pgvector-${PGVECTOR_VERSION}" --jobs="$(nproc)" \
+    && make --directory="pgvector-${PGVECTOR_VERSION}" DESTDIR=/opt/extensions install \
     && install --directory /opt/extensions/usr/share/doc/pgvector \
     && install --mode=0444 "pgvector-${PGVECTOR_VERSION}/LICENSE" /opt/extensions/usr/share/doc/pgvector/LICENSE
 
@@ -67,6 +80,7 @@ LABEL org.opencontainers.image.title="Atlavium PostgreSQL" \
       org.chroniclekeeper.pgvector.version="${PGVECTOR_VERSION}" \
       org.chroniclekeeper.pg-textsearch.version="${PG_TEXTSEARCH_VERSION}"
 
+COPY --from=gosu /gosu /usr/local/bin/gosu
 COPY --from=extensions /opt/extensions/ /
 COPY --chmod=0555 initdb/00-create-extensions.sh /docker-entrypoint-initdb.d/00-create-extensions.sh
 

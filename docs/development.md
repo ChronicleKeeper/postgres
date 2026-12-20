@@ -43,14 +43,16 @@ make test IMAGE=chroniclekeeper-postgres:ci
 - the server becomes ready with `pg_textsearch` preloaded;
 - PostgreSQL and all required extensions run at their expected versions;
 - vector distance, trigram similarity, bounded Levenshtein distance, and accent folding work;
-- a BM25 index can be created and returns the expected first result; and
+- filtered BM25 and half-precision cosine HNSW scans use their indexes and match exhaustive results, including under row-level security, and
 - the final PostgreSQL process remains healthy after initialization.
 
 The script removes its temporary container on success or failure. CI runs the same suite for the `linux/amd64` image.
 
 ## What does the existing-volume suite prove?
 
-[`scripts/test-upgrade.sh`](../scripts/test-upgrade.sh) creates a private temporary volume using the immutable published `1.2.0` image at `ghcr.io/chroniclekeeper/chroniclekeeper-postgres@sha256:c96dabc8832f2c86b0cd4311ccbb4c2314c2f2bfd86fea49d3d58fb810011e4f`. It creates BM25 and vector indexes with the old catalogs, restarts that volume with the candidate binary, and applies explicit upgrades to `pg_textsearch` `1.5.1` and `vector` `0.8.7`. Existing indexes must remain usable without rebuilding them. The suite removes its private container and volume afterward.
+[`scripts/test-upgrade.sh`](../scripts/test-upgrade.sh) starts the immutable published `1.3.0` image at `ghcr.io/chroniclekeeper/chroniclekeeper-postgres@sha256:e887a19879087430e7424e971c12f29bb4ecf6887b820a3e09f7f184e59da56b` on a private temporary volume. It creates search indexes, restarts the same volume with the candidate, checks that the catalogs still have their original versions and upgrades to `pg_textsearch` `1.6.1` and `vector` `1.0.0`. It checks index identity, results and persistence across maintenance and restart, then removes the container and volume.
+
+Repeat with `OLD_IMAGE=ghcr.io/chroniclekeeper/chroniclekeeper-postgres@sha256:c96dabc8832f2c86b0cd4311ccbb4c2314c2f2bfd86fea49d3d58fb810011e4f make test-upgrade` for the older `1.2.0` path.
 
 `make test` builds the candidate once and passes it to both suites. The scripts accept `IMAGE` and `SKIP_BUILD=true` to reuse an existing local build; the upgrade suite also accepts `OLD_IMAGE` when deliberately testing another supported source image. Changing the source image changes the compatibility claim, so retain its digest with your test evidence.
 
